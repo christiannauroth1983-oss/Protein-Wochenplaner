@@ -126,14 +126,19 @@
         </button>
       </div>
 
-      <!-- Mode 2: Extract -->
+      <!-- Mode 2: Extract (Offline + KI) -->
       <div id="aiPanelExtract" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-        <p class="text-xs text-slate-400">Füge hier einen kopierten Rezepttext (z. B. von Instagram, Chefkoch oder Notizen) ein – die KI strukturiert Zutaten, Schritte und berechnet automatisch Kalorien &amp; Makros.</p>
-        <textarea id="aiExtractInput" rows="6" placeholder="Rezepttext oder Zutatenliste hier einfügen..."
+        <p class="text-xs text-slate-400">Füge einen kopierten Rezepttext (z. B. von Instagram, Chefkoch oder Notizen) ein. Du kannst ihn <b>sofort offline</b> ohne API-Limit zerlegen oder optional mit Gemini strukturieren.</p>
+        <textarea id="aiExtractInput" rows="6" placeholder="Rezepttitel&#10;400 g Hähnchenbrust&#10;200 g Gurke&#10;150 g Skyr&#10;&#10;1. Hähnchen anbraten.&#10;2. Alles vermischen..."
           class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-emerald-500"></textarea>
-        <button id="aiExtractBtn" onclick="runAiRecipe('extract')" class="w-full bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] transition text-white font-semibold text-sm py-3 rounded-xl shadow">
-          📋 Rezept mit KI extrahieren
-        </button>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="parseOfflineRecipe()" class="w-full bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] transition text-white font-semibold text-xs py-3 rounded-xl shadow">
+            ⚡ Offline importieren (sofort)
+          </button>
+          <button id="aiExtractBtn" onclick="runAiRecipe('extract')" class="w-full bg-slate-800 hover:bg-slate-700 active:scale-[0.99] transition text-slate-100 font-semibold text-xs py-3 rounded-xl border border-slate-700">
+            ✨ Mit KI extrahieren
+          </button>
+        </div>
       </div>
 
       <!-- Mode 3: Foto Upload & Rezept passend umbauen -->
@@ -503,6 +508,67 @@
       });
     }
 
+    function parseOfflineRecipe() {
+      const raw = (document.getElementById('aiExtractInput').value || '').trim();
+      const errBox = document.getElementById('aiErrorBox');
+      errBox.classList.add('hidden');
+      if (!raw) return showToast('Bitte zuerst einen Rezepttext einfügen!');
+
+      const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const title = lines[0].replace(/^#+\s*/, '').slice(0, 80) || 'Importiertes Rezept';
+      const ingredients = [];
+      const steps = [];
+      let section = 'auto';
+
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        const low = line.toLowerCase();
+        if (/^(zutaten|ingredients)[:\s]*$/.test(low)) { section = 'ing'; continue; }
+        if (/^(zubereitung|schritte|anleitung|steps|method)[:\s]*$/.test(low)) { section = 'step'; continue; }
+
+        const isStepNum = /^\d+[.)]\s+/.test(line);
+        const ingMatch = line.replace(/^[-*•]\s*/, '').match(/^([\d.,]+)\s*(g|kg|ml|l|el|tl|prise|prisen|stück|stk|dose|dosen|becher|packung|bund|zehe|zehen|scheibe|scheiben)?\s+(.+)$/i);
+
+        if (section === 'step' || (section === 'auto' && (isStepNum || line.length > 65))) {
+          steps.push(line.replace(/^\d+[.)]\s*/, '').replace(/^[-*•]\s*/, ''));
+        } else if (section === 'ing' || ingMatch) {
+          if (ingMatch) {
+            ingredients.push({
+              amount: parseFloat(ingMatch[1].replace(',', '.')) || 1,
+              unit: ingMatch[2] || 'Stück',
+              name: ingMatch[3].trim(),
+              category: 'Sonstiges'
+            });
+          } else {
+            ingredients.push({ amount: 1, unit: '', name: line.replace(/^[-*•]\s*/, ''), category: 'Sonstiges' });
+          }
+        } else {
+          steps.push(line.replace(/^[-*•]\s*/, ''));
+        }
+      }
+
+      lastAiRecipe = {
+        id: 'offline_' + Date.now(),
+        title,
+        collection: 'Meine Rezepte',
+        isUserRecipe: true,
+        sourceUrl: 'Offline-Import',
+        time: 25,
+        servings: 2,
+        calories: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        rating: 5,
+        ingredients,
+        steps,
+        updatedAt: Date.now()
+      };
+
+      renderAiResult(lastAiRecipe);
+      showToast('⚡ Offline importiert! Du kannst Makros nach dem Speichern anpassen.');
+    }
+
     function handleAiPhotoSelect(event) {
       const file = event.target.files[0];
       if (!file) return;
@@ -540,7 +606,7 @@
         clearTimeout(timer);
         if (!res.ok) return { ok: false, status: res.status, models: [] };
         const json = await res.json();
-        const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'lyria', 'robotics', 'aqa', 'bisheng', 'learnlm', 'image', 'computer-use', 'banana', 'live'];
+        const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'lyria', 'robotics', 'aqa', 'bisheng', 'learnlm', 'image', 'computer-use', 'banana', 'live', 'omni'];
         const list = (json.models || [])
           .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
           .map(m => (m.name || '').replace(/^models\//, ''))
@@ -693,8 +759,13 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
             }
             errors.push(`${model}: Leere Antwort`);
           } else {
-            errors.push(`${model}: ${result.error}`);
+            const shortErr = String(result.error || '').slice(0, 180);
+            errors.push(`${model}: ${shortErr}`);
             if (result.status === 401 || result.status === 403) break;
+            if (/limit:\s*0/i.test(result.error || '')) {
+              errors.push('Hinweis: Free-Tier-Limit ist 0 (Billing erforderlich oder „Offline importieren“ nutzen).');
+              break;
+            }
           }
         }
 
