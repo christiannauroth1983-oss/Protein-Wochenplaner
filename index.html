@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="de" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Protein-Planer" />
+  <title>Protein-Wochenplaner</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .safe-bottom { padding-bottom: calc(env(safe-area-inset-bottom) + 4.5rem); }
+    .nav-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen safe-bottom">
+
+  <!-- Header -->
+  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center font-bold text-white shadow">🥗</div>
+      <div>
+        <h1 class="text-base font-bold leading-tight">Protein-Wochenplaner</h1>
+        <p id="headerSubtitle" class="text-xs text-slate-400">0 Rezepte geladen</p>
+      </div>
+    </div>
+    <button onclick="openRecipeModal()" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 transition text-white text-xs font-semibold px-3 py-2 rounded-xl shadow">
+      + Rezept
+    </button>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-2xl mx-auto px-4 pt-4">
+
+    <!-- TAB 1: WOCHENPLAN -->
+    <section id="tab-plan" class="space-y-4">
+      <div class="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-2xl p-3">
+        <div>
+          <div class="text-xs text-slate-400">Wochendurchschnitt / Tag</div>
+          <div id="weekSummary" class="text-sm font-semibold text-emerald-400">0 kcal · 0 g Protein</div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="autoFillWeek()" class="bg-slate-800 hover:bg-slate-700 text-xs font-medium px-3 py-2 rounded-xl">🎲 Zufall</button>
+          <button onclick="clearWeek()" class="bg-slate-800 hover:bg-red-900/60 text-xs font-medium px-3 py-2 rounded-xl text-slate-300">Leeren</button>
+        </div>
+      </div>
+
+      <div id="weekDaysContainer" class="space-y-3"></div>
+    </section>
+
+    <!-- TAB 2: REZEPTE -->
+    <section id="tab-recipes" class="hidden space-y-3">
+      <div class="space-y-2">
+        <input id="searchInput" type="search" oninput="renderRecipes()" placeholder="Rezept oder Zutat suchen..."
+          class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500" />
+        <div class="flex gap-2 overflow-x-auto pb-1" id="collectionFilters"></div>
+        <div class="flex items-center justify-between text-xs text-slate-400 px-1">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="noLegumesFilter" type="checkbox" onchange="renderRecipes()" class="rounded accent-emerald-500" />
+            <span>Ohne Hülsenfrüchte (Erbsen/Linsen/Bohnen)</span>
+          </label>
+          <span id="recipeCountBadge">0 Treffer</span>
+        </div>
+      </div>
+
+      <div id="recipesList" class="space-y-2.5"></div>
+    </section>
+
+    <!-- TAB 3: EINKAUFSLISTE -->
+    <section id="tab-shopping" class="hidden space-y-4">
+      <div class="flex gap-2">
+        <input id="customItemInput" type="text" placeholder="Extra Artikel hinzufügen (z. B. Skyr, Äpfel)..."
+          class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500" />
+        <button onclick="addCustomShoppingItem()" class="bg-emerald-600 hover:bg-emerald-500 px-4 rounded-xl text-sm font-semibold">+</button>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <button onclick="copyShoppingList()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-medium py-2.5 rounded-xl">📋 Liste kopieren</button>
+        <button onclick="clearCheckedShopping()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-medium py-2.5 rounded-xl">✅ Abgehakte leeren</button>
+      </div>
+
+      <div id="shoppingListContainer" class="space-y-4"></div>
+    </section>
+
+    <!-- TAB 4: SYNC & BACKUP -->
+    <section id="tab-sync" class="hidden space-y-4">
+      <!-- JSON Backup / Restore -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <h2 class="font-bold text-sm flex items-center gap-2">💾 Lokales JSON-Backup</h2>
+        <p class="text-xs text-slate-400">Importiere hier deine <code>protein_wochenplaner_backup.json</code> oder sichere deinen aktuellen Stand als Datei.</p>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="bg-emerald-600 hover:bg-emerald-500 text-white text-center text-xs font-semibold py-2.5 px-3 rounded-xl cursor-pointer">
+            📥 JSON importieren
+            <input id="jsonFileInput" type="file" accept=".json,application/json" onchange="importJsonFile(event)" class="hidden" />
+          </label>
+          <button onclick="exportJsonFile()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold py-2.5 px-3 rounded-xl">
+            📤 JSON exportieren
+          </button>
+        </div>
+      </div>
+
+      <!-- Schnell-Sync zwischen 2 Handys -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <h2 class="font-bold text-sm flex items-center gap-2">📱 Schnell-Sync (Wochenplan & Einkaufsliste)</h2>
+        <p class="text-xs text-slate-400">Teile deinen aktuellen Wochenplan & die Einkaufsliste per WhatsApp/AirDrop mit einem zweiten Handy.</p>
+        <div class="flex gap-2">
+          <button onclick="copySyncCode()" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold py-2.5 rounded-xl">
+            🔗 Sync-Code kopieren
+          </button>
+          <button onclick="pasteSyncCode()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-xs font-semibold py-2.5 rounded-xl">
+            📥 Code einfügen
+          </button>
+        </div>
+      </div>
+
+      <!-- Cloud-Sync via GitHub Gist -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <h2 class="font-bold text-sm flex items-center gap-2">☁️ Cloud-Sync (GitHub Gist)</h2>
+        <p class="text-xs text-slate-400">Optional: Synchronisiert alle Rezepte, Pläne und Einkaufslisten dauerhaft zwischen mehreren Geräten über ein privates GitHub Gist.</p>
+        <div class="space-y-2">
+          <input id="gistToken" type="password" placeholder="GitHub Personal Access Token (gist)"
+            class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
+          <input id="gistId" type="text" placeholder="Gist-ID (leer lassen für neues Gist)"
+            class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="syncToGist()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2.5 rounded-xl">⬆️ Hochladen</button>
+          <button onclick="syncFromGist()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold py-2.5 rounded-xl">⬇️ Herunterladen</button>
+        </div>
+        <div id="syncStatus" class="text-xs text-slate-400"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Bottom Navigation -->
+  <nav class="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur border-t border-slate-800 nav-bottom">
+    <div class="max-w-2xl mx-auto grid grid-cols-4 text-xs">
+      <button onclick="switchTab('plan')" id="nav-plan" class="py-3 flex flex-col items-center gap-1 text-emerald-400 font-semibold">
+        <span class="text-lg">📅</span><span>Wochenplan</span>
+      </button>
+      <button onclick="switchTab('recipes')" id="nav-recipes" class="py-3 flex flex-col items-center gap-1 text-slate-400">
+        <span class="text-lg">📖</span><span>Rezepte</span>
+      </button>
+      <button onclick="switchTab('shopping')" id="nav-shopping" class="py-3 flex flex-col items-center gap-1 text-slate-400">
+        <span class="text-lg">🛒</span><span>Einkauf</span>
+      </button>
+      <button onclick="switchTab('sync')" id="nav-sync" class="py-3 flex flex-col items-center gap-1 text-slate-400">
+        <span class="text-lg">🔄</span><span>Sync</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Recipe Detail Modal -->
+  <div id="detailModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm overflow-y-auto p-4">
+    <div class="max-w-xl mx-auto bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 my-6">
+      <div class="flex justify-between items-start gap-3">
+        <div>
+          <span id="detailCollection" class="text-[11px] uppercase tracking-wider text-emerald-400 font-semibold"></span>
+          <h2 id="detailTitle" class="text-lg font-bold mt-0.5"></h2>
+        </div>
+        <button onclick="closeDetailModal()" class="text-slate-400 hover:text-white text-xl px-2">✕</button>
+      </div>
+
+      <div id="detailMacros" class="grid grid-cols-4 gap-2 text-center"></div>
+
+      <div class="flex items-center justify-between bg-slate-950 rounded-xl p-3">
+        <span class="text-xs text-slate-400">Portionen anpassen:</span>
+        <div class="flex items-center gap-3">
+          <button onclick="changeDetailServings(-1)" class="w-7 h-7 rounded-lg bg-slate-800 font-bold">-</button>
+          <span id="detailServingsVal" class="font-bold text-sm w-6 text-center">2</span>
+          <button onclick="changeDetailServings(1)" class="w-7 h-7 rounded-lg bg-slate-800 font-bold">+</button>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Zutaten</h3>
+        <ul id="detailIngredients" class="space-y-1.5 text-sm"></ul>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Zubereitung</h3>
+        <ol id="detailSteps" class="space-y-2 text-sm text-slate-300 list-decimal list-inside"></ol>
+      </div>
+
+      <div id="detailSource" class="text-xs text-slate-500"></div>
+
+      <div class="flex gap-2 pt-2 border-t border-slate-800">
+        <button onclick="openDayPickerForCurrent()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2.5 rounded-xl">📅 In Wochenplan</button>
+        <button onclick="editCurrentRecipe()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold px-4 py-2.5 rounded-xl">✏️ Bearbeiten</button>
+        <button onclick="deleteCurrentRecipe()" class="bg-red-950 hover:bg-red-900 text-red-300 text-xs font-semibold px-3 py-2.5 rounded-xl">🗑️</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Day Picker Modal -->
+  <div id="dayPickerModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-sm">Für welchen Tag einplanen?</h3>
+        <button onclick="closeDayPicker()" class="text-slate-400">✕</button>
+      </div>
+      <div id="dayPickerButtons" class="grid grid-cols-1 gap-2"></div>
+    </div>
+  </div>
+
+  <!-- Recipe Picker
