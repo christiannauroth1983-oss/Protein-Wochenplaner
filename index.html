@@ -85,10 +85,11 @@
         <p class="text-[11px] text-slate-500">Kostenlosen Key gibt es unter <a href="https://aistudio.google.com/apikey" target="_blank" class="text-emerald-400 underline">aistudio.google.com/apikey</a>. Der Key bleibt privat auf deinem Gerät.</p>
       </div>
 
-      <!-- Mode Switch -->
-      <div class="grid grid-cols-2 gap-2 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
-        <button id="aiModeGenBtn" onclick="setAiMode('generate')" class="py-2 rounded-lg bg-emerald-600 text-white transition">✨ Neues Rezept</button>
-        <button id="aiModeExtBtn" onclick="setAiMode('extract')" class="py-2 rounded-lg text-slate-400 transition">📋 Text / Link importieren</button>
+      <!-- Mode Switch (3 Modi: Neu, Text, Foto) -->
+      <div class="grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 text-[11px] font-semibold">
+        <button id="aiModeGenBtn" onclick="setAiMode('generate')" class="py-2 rounded-lg bg-emerald-600 text-white transition">✨ Neu</button>
+        <button id="aiModeExtBtn" onclick="setAiMode('extract')" class="py-2 rounded-lg text-slate-400 transition">📋 Text</button>
+        <button id="aiModePhotoBtn" onclick="setAiMode('photo')" class="py-2 rounded-lg text-slate-400 transition">📷 Foto</button>
       </div>
 
       <!-- Mode 1: Generate -->
@@ -128,6 +129,44 @@
           class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-emerald-500"></textarea>
         <button id="aiExtractBtn" onclick="runAiRecipe('extract')" class="w-full bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] transition text-white font-semibold text-sm py-3 rounded-xl shadow">
           📋 Rezept mit KI extrahieren
+        </button>
+      </div>
+
+      <!-- Mode 3: Foto Upload & Rezept passend umbauen -->
+      <div id="aiPanelPhoto" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <p class="text-xs text-slate-400">Lade ein Foto von einem Rezept, einer Kochbuch-Seite, einem Screenshot oder deinen Zutaten hoch. Die KI erkennt alles und baut es passend für dich um.</p>
+
+        <label class="block border-2 border-dashed border-slate-700 hover:border-emerald-500 rounded-xl p-4 text-center cursor-pointer transition bg-slate-950/60">
+          <div id="aiPhotoPlaceholder" class="space-y-1">
+            <div class="text-2xl">📷</div>
+            <div class="text-xs font-semibold text-slate-200">Foto auswählen oder aufnehmen</div>
+            <div class="text-[11px] text-slate-500">Kochbuch, Screenshot oder Kühlschrank-Inhalt</div>
+          </div>
+          <img id="aiPhotoPreview" class="hidden max-h-56 mx-auto rounded-lg object-contain" alt="Vorschau" />
+          <input id="aiPhotoInput" type="file" accept="image/*" onchange="handleAiPhotoSelect(event)" class="hidden" />
+        </label>
+
+        <textarea id="aiPhotoNote" rows="2" placeholder="Optional: Wie soll die KI das Rezept umbauen? (z. B. High Protein, weniger Fett, für Airfryer, milder für Kinder...)"
+          class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs focus:outline-none focus:border-emerald-500"></textarea>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-[11px] text-slate-400">Portionen</label>
+            <input id="aiPhotoServings" type="number" value="4" min="1" max="12" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs" />
+          </div>
+          <div>
+            <label class="text-[11px] text-slate-400">Ziel-Protein / Port. (g)</label>
+            <input id="aiPhotoMinProtein" type="number" value="35" min="0" max="150" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs" />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input id="aiPhotoNoLegumes" type="checkbox" checked class="rounded accent-emerald-500" />
+          <span>Ohne Hülsenfrüchte (keine Erbsen, Linsen, Bohnen)</span>
+        </label>
+
+        <button id="aiPhotoBtn" onclick="runAiRecipe('photo')" class="w-full bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] transition text-white font-semibold text-sm py-3 rounded-xl shadow">
+          📷 Foto erkennen &amp; umbauen
         </button>
       </div>
 
@@ -365,6 +404,8 @@
     let currentDetailServings = 2;
     let pickerTargetDay = null;
     let lastAiRecipe = null;
+    let aiPhotoBase64 = null;
+    let aiPhotoMime = 'image/jpeg';
 
     function loadState() {
       try {
@@ -444,16 +485,55 @@
     }
 
     function setAiMode(mode) {
-      const isGen = mode === 'generate';
-      document.getElementById('aiPanelGenerate').classList.toggle('hidden', !isGen);
-      document.getElementById('aiPanelExtract').classList.toggle('hidden', isGen);
-      document.getElementById('aiModeGenBtn').className = isGen ? 'py-2 rounded-lg bg-emerald-600 text-white transition' : 'py-2 rounded-lg text-slate-400 transition';
-      document.getElementById('aiModeExtBtn').className = !isGen ? 'py-2 rounded-lg bg-emerald-600 text-white transition' : 'py-2 rounded-lg text-slate-400 transition';
+      const modes = [
+        { id: 'generate', panel: 'aiPanelGenerate', btn: 'aiModeGenBtn' },
+        { id: 'extract', panel: 'aiPanelExtract', btn: 'aiModeExtBtn' },
+        { id: 'photo', panel: 'aiPanelPhoto', btn: 'aiModePhotoBtn' }
+      ];
+      modes.forEach(m => {
+        const active = m.id === mode;
+        document.getElementById(m.panel).classList.toggle('hidden', !active);
+        document.getElementById(m.btn).className = active
+          ? 'py-2 rounded-lg bg-emerald-600 text-white transition'
+          : 'py-2 rounded-lg text-slate-400 transition';
+      });
+    }
+
+    function handleAiPhotoSelect(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1024;
+          let w = img.width, h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) { h = Math.round(h * maxDim / w); w = maxDim; }
+            else { w = Math.round(w * maxDim / h); h = maxDim; }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          aiPhotoBase64 = dataUrl.split(',')[1];
+          aiPhotoMime = 'image/jpeg';
+          const prev = document.getElementById('aiPhotoPreview');
+          prev.src = dataUrl;
+          prev.classList.remove('hidden');
+          document.getElementById('aiPhotoPlaceholder').classList.add('hidden');
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
     }
 
     async function fetchAvailableFlashModels(apiKey) {
       try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, { signal: controller.signal });
+        clearTimeout(timer);
         if (!res.ok) return [];
         const json = await res.json();
         const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'lyria', 'robotics', 'aqa', 'bisheng', 'learnlm', 'lite', 'image', 'computer-use', 'banana', 'live'];
@@ -462,27 +542,36 @@
           .map(m => (m.name || '').replace(/^models\//, ''))
           .filter(name => name.startsWith('gemini-') && name.includes('flash') && !blocked.some(b => name.includes(b)));
         list.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-        return list.slice(0, 5);
+        return list.slice(0, 4);
       } catch (e) {
         return [];
       }
     }
 
-    async function callGeminiModel(apiKey, model, promptText) {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: { temperature: 0.7, responseMimeType: 'application/json' }
-        })
-      });
-      if (res.ok) {
-        return { ok: true, data: await res.json() };
+    async function callGeminiModel(apiKey, model, parts) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: { temperature: 0.7, responseMimeType: 'application/json' }
+          })
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          return { ok: true, data: await res.json() };
+        }
+        const errJson = await res.json().catch(() => ({}));
+        const msg = errJson.error?.message || ('HTTP ' + res.status);
+        return { ok: false, status: res.status, error: msg };
+      } catch (e) {
+        clearTimeout(timer);
+        return { ok: false, status: 0, error: e.name === 'AbortError' ? 'Zeitüberschreitung (20 Sek.)' : e.message };
       }
-      const errJson = await res.json().catch(() => ({}));
-      const msg = errJson.error?.message || ('HTTP ' + res.status);
-      return { ok: false, status: res.status, error: msg };
     }
 
     async function runAiRecipe(mode) {
@@ -498,6 +587,8 @@
       updateApiKeyStatus();
 
       let userPrompt = '';
+      let inlineImage = null;
+
       if (mode === 'generate') {
         const wish = document.getElementById('aiPromptInput').value.trim();
         if (!wish) return showToast('Bitte beschreibe kurz dein Wunschrezept!');
@@ -507,10 +598,20 @@
         const noLeg = document.getElementById('aiNoLegumes').checked;
         userPrompt = `Erstelle ein leckeres, alltagstaugliches Rezept auf Deutsch für folgenden Wunsch: "${wish}".
 Vorgaben: ${serv} Portionen, ca. ${prot}g Protein pro Portion (oder mehr), maximal ${time} Minuten Zubereitungszeit.${noLeg ? ' WICHTIG: KEINE Hülsenfrüchte (keine Erbsen, Linsen, Bohnen, Kichererbsen)!' : ''}`;
-      } else {
+      } else if (mode === 'extract') {
         const rawText = document.getElementById('aiExtractInput').value.trim();
         if (!rawText) return showToast('Bitte füge zuerst einen Rezepttext ein!');
         userPrompt = `Extrahiere aus folgendem Text ein sauberes Rezept auf Deutsch und schätze realistisch Kalorien, Protein, Kohlenhydrate und Fett pro Portion:\n\n${rawText}`;
+      } else if (mode === 'photo') {
+        if (!aiPhotoBase64) return showToast('Bitte wähle zuerst ein Foto aus!');
+        const note = document.getElementById('aiPhotoNote').value.trim();
+        const serv = document.getElementById('aiPhotoServings').value || 4;
+        const prot = document.getElementById('aiPhotoMinProtein').value || 35;
+        const noLeg = document.getElementById('aiPhotoNoLegumes').checked;
+        userPrompt = `Analysiere dieses Bild (es kann ein Rezept, ein Screenshot oder eine Auswahl an Zutaten sein). Erstelle daraus ein vollständiges, alltagstaugliches Rezept auf Deutsch und baue es passend um.${note ? ' Besondere Wünsche/Umbau: ' + note + '.' : ''}
+Vorgaben: ${serv} Portionen, möglichst ca. ${prot}g Protein pro Portion.${noLeg ? ' WICHTIG: KEINE Hülsenfrüchte (keine Erbsen, Linsen, Bohnen, Kichererbsen)!' : ''}
+Schätze realistisch Kalorien, Protein, Kohlenhydrate und Fett pro Portion.`;
+        inlineImage = { inlineData: { mimeType: aiPhotoMime, data: aiPhotoBase64 } };
       }
 
       const systemInstruction = `Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt ohne Markdown-Codeblock und ohne zusätzlichen Text. Exaktes Schema:
@@ -530,11 +631,13 @@ Vorgaben: ${serv} Portionen, ca. ${prot}g Protein pro Portion (oder mehr), maxim
 }
 Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukte & Eier", "Vorrat & Gewürze", "Sonstiges".`;
 
-      const fullPrompt = systemInstruction + '\n\n' + userPrompt;
-      const btn = document.getElementById(mode === 'generate' ? 'aiGenerateBtn' : 'aiExtractBtn');
+      const parts = [{ text: systemInstruction + '\n\n' + userPrompt }];
+      if (inlineImage) parts.push(inlineImage);
+
+      const btnId = mode === 'generate' ? 'aiGenerateBtn' : (mode === 'extract' ? 'aiExtractBtn' : 'aiPhotoBtn');
+      const btn = document.getElementById(btnId);
       const oldText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = '⏳ KI denkt nach...';
 
       try {
         const tried = new Set();
@@ -544,7 +647,8 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
         for (const model of initialModels) {
           tried.add(model);
-          const result = await callGeminiModel(apiKey, model, fullPrompt);
+          btn.textContent = `⏳ Frage ${model}...`;
+          const result = await callGeminiModel(apiKey, model, parts);
           if (result.ok) {
             data = result.data;
             break;
@@ -554,11 +658,13 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
         }
 
         if (!data) {
+          btn.textContent = '⏳ Suche verfügbare Modelle...';
           const discovered = await fetchAvailableFlashModels(apiKey);
           for (const model of discovered) {
             if (tried.has(model)) continue;
             tried.add(model);
-            const result = await callGeminiModel(apiKey, model, fullPrompt);
+            btn.textContent = `⏳ Teste ${model}...`;
+            const result = await callGeminiModel(apiKey, model, parts);
             if (result.ok) {
               data = result.data;
               break;
@@ -579,7 +685,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
           title: parsed.title || 'KI-Rezept',
           collection: parsed.collection || 'KI-Rezepte',
           isUserRecipe: true,
-          sourceUrl: mode === 'generate' ? 'KI-Generator' : 'KI-Import',
+          sourceUrl: mode === 'photo' ? 'KI-Foto-Umbau' : (mode === 'generate' ? 'KI-Generator' : 'KI-Import'),
           time: Number(parsed.time) || 25,
           servings: Number(parsed.servings) || 2,
           calories: Math.round(Number(parsed.calories) || 0),
