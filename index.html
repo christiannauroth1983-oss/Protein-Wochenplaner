@@ -255,19 +255,26 @@
 
       <!-- Cloud-Sync via GitHub Gist -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-        <h2 class="font-bold text-sm flex items-center gap-2">☁️ Cloud-Sync (GitHub Gist)</h2>
-        <p class="text-xs text-slate-400">Synchronisiert alle Rezepte, Pläne und Einkaufslisten dauerhaft zwischen mehreren Geräten über ein privates GitHub Gist.</p>
+        <div class="flex items-center justify-between">
+          <h2 class="font-bold text-sm flex items-center gap-2">☁️ Cloud-Sync (GitHub Gist)</h2>
+          <a href="https://github.com/settings/tokens/new?scopes=gist&description=Protein-Wochenplaner" target="_blank" class="text-[11px] text-emerald-400 underline">Token erstellen</a>
+        </div>
+        <p class="text-xs text-slate-400">Synchronisiert alle 320 Rezepte, Wochenpläne und Einkaufslisten zwischen deinem Handy und dem deiner Frau. Der Gemini API-Key bleibt lokal und wird nicht überschrieben.</p>
         <div class="space-y-2">
-          <input id="gistToken" type="password" placeholder="GitHub Personal Access Token (gist)"
+          <input id="gistToken" type="password" placeholder="GitHub Personal Access Token (Scope: gist)"
             class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
-          <input id="gistId" type="text" placeholder="Gist-ID (leer lassen für neues Gist)"
+          <input id="gistId" type="text" placeholder="Gist-ID (bei dir leer lassen, bei ihr eintragen)"
             class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
         </div>
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input id="gistMergeRecipes" type="checkbox" checked class="rounded accent-emerald-500" />
+          <span>Beim Herunterladen Rezepte zusammenführen (keine lokalen Rezepte löschen)</span>
+        </label>
         <div class="grid grid-cols-2 gap-2">
           <button onclick="syncToGist()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2.5 rounded-xl">⬆️ Hochladen</button>
-          <button onclick="syncFromGist()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold py-2.5 rounded-xl">⬇️ Herunterladen</button>
+          <button onclick="syncFromGist()" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold py-2.5 rounded-xl">⬇️ Herunterladen</button>
         </div>
-        <div id="syncStatus" class="text-xs text-slate-400"></div>
+        <div id="syncStatus" class="text-xs text-slate-400 break-words"></div>
       </div>
     </section>
 
@@ -1291,6 +1298,21 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       }
     }
 
+    function mergeRecipeLists(localList, remoteList) {
+      const map = new Map();
+      (Array.isArray(localList) ? localList : []).forEach(r => {
+        if (r && r.id) map.set(r.id, r);
+      });
+      (Array.isArray(remoteList) ? remoteList : []).forEach(r => {
+        if (!r || !r.id) return;
+        const existing = map.get(r.id);
+        if (!existing || (Number(r.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
+          map.set(r.id, r);
+        }
+      });
+      return Array.from(map.values());
+    }
+
     async function syncToGist() {
       const token = document.getElementById('gistToken').value.trim();
       let gistId = document.getElementById('gistId').value.trim();
@@ -1298,25 +1320,39 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       state.sync = { gistToken: token, gistId };
       saveState();
       const status = document.getElementById('syncStatus');
-      status.textContent = 'Lade hoch...';
+      status.textContent = '⏳ Lade hoch...';
       try {
-        const url = gistId ? `https://api.github.com/gists/${gistId}` : 'https://api.github.com/gists';
+        const payload = {
+          recipes: state.recipes,
+          weekPlan: state.weekPlan,
+          checkedItems: state.checkedItems,
+          customShopping: state.customShopping,
+          updatedAt: Date.now()
+        };
+        const url = gistId ? `https://api.github.com/gists/${encodeURIComponent(gistId)}` : 'https://api.github.com/gists';
         const method = gistId ? 'PATCH' : 'POST';
         const res = await fetch(url, {
           method,
-          headers: { 'Authorization': `token ${token}`, 'Content-Type': 'application/json' },
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Accept': 'application/vnd.github+json',
+            'Content-Type': 'application/json'
+          },
           body: JSON.stringify({
             description: 'Protein-Wochenplaner Cloud-Sync',
             public: false,
-            files: { 'protein_wochenplaner_backup.json': { content: JSON.stringify(state) } }
+            files: { 'protein_wochenplaner_backup.json': { content: JSON.stringify(payload) } }
           })
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          throw new Error(`HTTP ${res.status} ${errTxt.slice(0, 120)}`);
+        }
         const data = await res.json();
         state.sync.gistId = data.id;
         document.getElementById('gistId').value = data.id;
         saveState();
-        status.textContent = `✅ Hochgeladen (Gist-ID: ${data.id})`;
+        status.innerHTML = `✅ Hochgeladen (${state.recipes.length} Rezepte) · Gist-ID: <code>${escapeHtml(data.id)}</code>`;
         showToast('Cloud-Sync erfolgreich!');
       } catch (e) {
         status.textContent = '❌ Fehler: ' + e.message;
@@ -1327,23 +1363,41 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       const token = document.getElementById('gistToken').value.trim();
       const gistId = document.getElementById('gistId').value.trim();
       if (!token || !gistId) return showToast('Token und Gist-ID benötigt');
+      const mergeMode = document.getElementById('gistMergeRecipes')?.checked ?? true;
       state.sync = { gistToken: token, gistId };
       saveState();
       const status = document.getElementById('syncStatus');
-      status.textContent = 'Lade herunter...';
+      status.textContent = '⏳ Lade herunter...';
       try {
-        const res = await fetch(`https://api.github.com/gists/${gistId}`, {
-          headers: { 'Authorization': `token ${token}` }
+        const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Accept': 'application/vnd.github+json'
+          }
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          throw new Error(`HTTP ${res.status} ${errTxt.slice(0, 120)}`);
+        }
         const data = await res.json();
-        const file = data.files['protein_wochenplaner_backup.json'];
+        const file = data.files && data.files['protein_wochenplaner_backup.json'];
         if (!file) throw new Error('Datei im Gist nicht gefunden');
-        const parsed = JSON.parse(file.content);
-        state = { ...state, ...parsed, sync: { gistToken: token, gistId } };
+        let content = file.content || '';
+        if (file.truncated && file.raw_url) {
+          const rawRes = await fetch(file.raw_url);
+          if (rawRes.ok) content = await rawRes.text();
+        }
+        const parsed = JSON.parse(content);
+        const remoteRecipes = Array.isArray(parsed.recipes) ? parsed.recipes : (Array.isArray(parsed) ? parsed : []);
+
+        state.recipes = mergeMode ? mergeRecipeLists(state.recipes, remoteRecipes) : remoteRecipes;
+        if (parsed.weekPlan) state.weekPlan = parsed.weekPlan;
+        if (parsed.checkedItems) state.checkedItems = parsed.checkedItems;
+        if (parsed.customShopping) state.customShopping = parsed.customShopping;
+        state.sync = { gistToken: token, gistId };
         saveState();
         renderAll();
-        status.textContent = `✅ Synchronisiert (${state.recipes.length} Rezepte)`;
+        status.textContent = `✅ Synchronisiert (${state.recipes.length} Rezepte${mergeMode ? ', zusammengeführt' : ''})`;
         showToast('Daten aus Cloud geladen!');
       } catch (e) {
         status.textContent = '❌ Fehler: ' + e.message;
