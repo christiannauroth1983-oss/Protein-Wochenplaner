@@ -82,7 +82,11 @@
             class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
           <button onclick="saveApiKey()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold px-3.5 py-2 rounded-xl">Speichern</button>
         </div>
-        <p class="text-[11px] text-slate-500">Kostenlosen Key gibt es unter <a href="https://aistudio.google.com/apikey" target="_blank" class="text-emerald-400 underline">aistudio.google.com/apikey</a>. Der Key bleibt privat auf deinem Gerät.</p>
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-[11px] text-slate-500">Kostenlosen Key: <a href="https://aistudio.google.com/apikey" target="_blank" class="text-emerald-400 underline">aistudio.google.com/apikey</a></p>
+          <button onclick="testApiModels()" class="bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg whitespace-nowrap">🔍 Modelle testen</button>
+        </div>
+        <div id="aiModelTestBox" class="hidden text-[11px] bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-300 break-words"></div>
       </div>
 
       <!-- Mode Switch (3 Modi: Neu, Text, Foto) -->
@@ -534,23 +538,50 @@
         const timer = setTimeout(() => controller.abort(), 8000);
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, { signal: controller.signal });
         clearTimeout(timer);
-        if (!res.ok) return [];
+        if (!res.ok) return { ok: false, status: res.status, models: [] };
         const json = await res.json();
-        const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'lyria', 'robotics', 'aqa', 'bisheng', 'learnlm', 'lite', 'image', 'computer-use', 'banana', 'live'];
+        const blocked = ['embedding', 'imagen', 'veo', 'tts', 'audio', 'lyria', 'robotics', 'aqa', 'bisheng', 'learnlm', 'image', 'computer-use', 'banana', 'live'];
         const list = (json.models || [])
           .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
           .map(m => (m.name || '').replace(/^models\//, ''))
           .filter(name => name.startsWith('gemini-') && name.includes('flash') && !blocked.some(b => name.includes(b)));
-        list.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-        return list.slice(0, 4);
+        // Prefer standard flash models first, avoid -latest if concrete version exists
+        list.sort((a, b) => {
+          const aLatest = a.includes('latest') ? 1 : 0;
+          const bLatest = b.includes('latest') ? 1 : 0;
+          if (aLatest !== bLatest) return aLatest - bLatest;
+          return b.localeCompare(a, undefined, { numeric: true });
+        });
+        return { ok: true, status: 200, models: list.slice(0, 5) };
       } catch (e) {
-        return [];
+        return { ok: false, status: 0, error: e.message, models: [] };
       }
+    }
+
+    async function testApiModels() {
+      const apiKey = (document.getElementById('geminiApiKey').value || localStorage.getItem(API_KEY_STORAGE) || '').trim();
+      const box = document.getElementById('aiModelTestBox');
+      box.classList.remove('hidden');
+      if (!apiKey) {
+        box.textContent = '⚠️ Bitte zuerst API-Key eingeben.';
+        return;
+      }
+      box.textContent = '⏳ Frage verfügbare Modelle ab...';
+      const info = await fetchAvailableFlashModels(apiKey);
+      if (!info.ok) {
+        box.textContent = `❌ Fehler beim Abrufen (HTTP ${info.status}): ${info.error || 'Key prüfen'}`;
+        return;
+      }
+      if (!info.models.length) {
+        box.textContent = '⚠️ Keine passenden Flash-Modelle für diesen Key gefunden.';
+        return;
+      }
+      box.innerHTML = '✅ Gefundene Flash-Modelle:<br/>' + info.models.map(m => `<code>${escapeHtml(m)}</code>`).join(', ');
     }
 
     async function callGeminiModel(apiKey, model, parts) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20000);
+      const timer = setTimeout(() => controller.abort(), 15000);
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
           method: 'POST',
@@ -570,7 +601,7 @@
         return { ok: false, status: res.status, error: msg };
       } catch (e) {
         clearTimeout(timer);
-        return { ok: false, status: 0, error: e.name === 'AbortError' ? 'Zeitüberschreitung (20 Sek.)' : e.message };
+        return { ok: false, status: 0, error: e.name === 'AbortError' ? 'Zeitüberschreitung (15 Sek.)' : e.message };
       }
     }
 
@@ -641,40 +672,33 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
       try {
         const tried = new Set();
-        const initialModels = ['gemini-3.8-flash'];
+        const errors = [];
         let data = null;
-        let lastErr = '';
 
-        for (const model of initialModels) {
+        // First discover real available models for this key
+        btn.textContent = '⏳ Suche Modelle...';
+        const info = await fetchAvailableFlashModels(apiKey);
+        const candidates = (info.ok && info.models.length) ? info.models : ['gemini-3.8-flash'];
+
+        for (const model of candidates) {
+          if (tried.has(model)) continue;
           tried.add(model);
           btn.textContent = `⏳ Frage ${model}...`;
           const result = await callGeminiModel(apiKey, model, parts);
           if (result.ok) {
-            data = result.data;
-            break;
-          }
-          lastErr = `${model}: ${result.error}`;
-          if (result.status === 401 || result.status === 403) break;
-        }
-
-        if (!data) {
-          btn.textContent = '⏳ Suche verfügbare Modelle...';
-          const discovered = await fetchAvailableFlashModels(apiKey);
-          for (const model of discovered) {
-            if (tried.has(model)) continue;
-            tried.add(model);
-            btn.textContent = `⏳ Teste ${model}...`;
-            const result = await callGeminiModel(apiKey, model, parts);
-            if (result.ok) {
+            const candidateText = result.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            if (candidateText.trim()) {
               data = result.data;
               break;
             }
-            lastErr = `${model}: ${result.error}`;
+            errors.push(`${model}: Leere Antwort`);
+          } else {
+            errors.push(`${model}: ${result.error}`);
             if (result.status === 401 || result.status === 403) break;
           }
         }
 
-        if (!data) throw new Error(lastErr || 'API-Anfrage fehlgeschlagen');
+        if (!data) throw new Error(errors.join(' | ') || 'API-Anfrage fehlgeschlagen');
 
         let text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
         text = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
