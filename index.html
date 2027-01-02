@@ -24,7 +24,7 @@
       <div class="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center font-bold text-white shadow">🥗</div>
       <div>
         <h1 class="text-base font-bold leading-tight">Protein-Wochenplaner</h1>
-        <p id="headerSubtitle" class="text-xs text-slate-400">0 Rezepte geladen</p>
+        <p id="headerSubtitle" class="text-xs text-slate-400">0 Rezepte geladen</p><p id="headerSyncBadge" class="text-[10px] text-slate-500 hidden"></p>
       </div>
     </div>
     <button onclick="openRecipeModal()" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 transition text-white text-xs font-semibold px-3 py-2 rounded-xl shadow">
@@ -253,28 +253,25 @@
         </div>
       </div>
 
-      <!-- Cloud-Sync via GitHub Gist -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="font-bold text-sm flex items-center gap-2">☁️ Cloud-Sync (GitHub Gist)</h2>
-          <a href="https://github.com/settings/tokens/new?scopes=gist&description=Protein-Wochenplaner" target="_blank" class="text-[11px] text-emerald-400 underline">Token erstellen</a>
+      <!-- Automatische Speicherung auf GitHub -->
+      <div class="bg-slate-900 border border-emerald-800/60 rounded-2xl p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="font-bold text-sm flex items-center gap-2">☁️ Speicherung auf GitHub (Auto-Sync)</h2>
+          <span id="ghConnPill" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-semibold">Nicht verbunden</span>
         </div>
-        <p class="text-xs text-slate-400">Synchronisiert alle 320 Rezepte, Wochenpläne und Einkaufslisten zwischen deinem Handy und dem deiner Frau. Der Gemini API-Key bleibt lokal und wird nicht überschrieben.</p>
+        <p class="text-xs text-slate-400">Speichert Rezepte, Löschungen, Wochenplan und Einkaufsliste automatisch in einem <b>privaten</b> GitHub-Repository (<code>wochenplaner-daten.json</code>). Token &amp; Gemini API-Key bleiben nur lokal auf diesem Gerät.</p>
         <div class="space-y-2">
-          <input id="gistToken" type="password" placeholder="GitHub Personal Access Token (Scope: gist)"
+          <input id="ghRepo" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="benutzername/wochenplaner-daten"
             class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
-          <input id="gistId" type="text" placeholder="Gist-ID (bei dir leer lassen, bei ihr eintragen)"
+          <input id="ghToken" type="password" autocomplete="off" placeholder="github_pat_... (Fine-grained Token)"
             class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-emerald-500" />
         </div>
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-          <input id="gistMergeRecipes" type="checkbox" checked class="rounded accent-emerald-500" />
-          <span>Beim Herunterladen Rezepte zusammenführen (keine lokalen Rezepte löschen)</span>
-        </label>
-        <div class="grid grid-cols-2 gap-2">
-          <button onclick="syncToGist()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2.5 rounded-xl">⬆️ Hochladen</button>
-          <button onclick="syncFromGist()" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold py-2.5 rounded-xl">⬇️ Herunterladen</button>
+        <div class="grid grid-cols-3 gap-2">
+          <button onclick="connectGithub()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2.5 rounded-xl">Verbinden</button>
+          <button onclick="ghSyncNow()" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold py-2.5 rounded-xl">🔄 Jetzt syncen</button>
+          <button onclick="disconnectGithub()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold py-2.5 rounded-xl">Trennen</button>
         </div>
-        <div id="syncStatus" class="text-xs text-slate-400 break-words"></div>
+        <div id="ghStatus" class="text-xs text-slate-400 break-words"></div>
       </div>
     </section>
 
@@ -404,16 +401,27 @@
   <script>
     const STORAGE_KEY = 'protein_wochenplaner_state_v1';
     const API_KEY_STORAGE = 'protein_wochenplaner_gemini_key';
+    const GH_CONFIG_STORAGE = 'protein_wochenplaner_gh_config_v1';
+    const GH_FILE_PATH = 'wochenplaner-daten.json';
     const DAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
     const LEGUME_WORDS = ['erbse', 'linse', 'bohne', 'kichererbse', 'hülsenfrucht'];
 
     let state = {
       recipes: [],
+      deletedRecipes: {},
       weekPlan: {},
+      weekPlanUpdatedAt: 0,
       checkedItems: {},
+      checkedItemsUpdatedAt: 0,
       customShopping: [],
-      sync: { gistToken: '', gistId: '' }
+      customShoppingUpdatedAt: 0
     };
+
+    let ghConfig = { repo: '', token: '' };
+    let ghLastSha = null;
+    let ghPendingPush = false;
+    let ghSyncInFlight = false;
+    let ghPushTimer = null;
 
     let activeCollection = 'Alle';
     let currentDetailId = null;
@@ -423,29 +431,79 @@
     let aiPhotoBase64 = null;
     let aiPhotoMime = 'image/jpeg';
 
+    function loadGhConfig() {
+      try {
+        const raw = localStorage.getItem(GH_CONFIG_STORAGE);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          ghConfig = { repo: (parsed.repo || '').trim(), token: (parsed.token || '').trim() };
+        }
+      } catch (e) { console.error(e); }
+      document.getElementById('ghRepo').value = ghConfig.repo || '';
+      document.getElementById('ghToken').value = ghConfig.token || '';
+      updateGhConnUI();
+    }
+
+    function isGhConnected() {
+      return !!(ghConfig.repo && ghConfig.token);
+    }
+
+    function updateGhConnUI(statusMsg = '') {
+      const pill = document.getElementById('ghConnPill');
+      const badge = document.getElementById('headerSyncBadge');
+      const st = document.getElementById('ghStatus');
+      if (isGhConnected()) {
+        pill.textContent = '✅ Verbunden';
+        pill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-semibold';
+        badge.classList.remove('hidden');
+      } else {
+        pill.textContent = 'Nicht verbunden';
+        pill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-semibold';
+        badge.classList.add('hidden');
+      }
+      if (statusMsg) {
+        st.textContent = statusMsg;
+        badge.textContent = statusMsg;
+      }
+    }
+
     function loadState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          state = { ...state, ...parsed };
+          state = {
+            ...state,
+            ...parsed,
+            recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
+            deletedRecipes: (parsed.deletedRecipes && typeof parsed.deletedRecipes === 'object') ? parsed.deletedRecipes : {},
+            weekPlan: (parsed.weekPlan && typeof parsed.weekPlan === 'object') ? parsed.weekPlan : {},
+            checkedItems: (parsed.checkedItems && typeof parsed.checkedItems === 'object') ? parsed.checkedItems : {},
+            customShopping: Array.isArray(parsed.customShopping) ? parsed.customShopping : []
+          };
+          delete state.sync;
         }
       } catch (e) { console.error(e); }
 
-      if (state.sync) {
-        document.getElementById('gistToken').value = state.sync.gistToken || '';
-        document.getElementById('gistId').value = state.sync.gistId || '';
-      }
+      loadGhConfig();
 
       const savedKey = localStorage.getItem(API_KEY_STORAGE) || '';
       document.getElementById('geminiApiKey').value = savedKey;
       updateApiKeyStatus();
       renderAll();
+
+      if (isGhConnected()) {
+        ghSyncNow(true);
+      }
     }
 
-    function saveState() {
+    function saveState(options = {}) {
+      const { skipPush = false } = options;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       updateHeader();
+      if (!skipPush && isGhConnected()) {
+        scheduleGhPush();
+      }
     }
 
     function showToast(msg) {
@@ -891,6 +949,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
     function removeFromDay(day) {
       delete state.weekPlan[day];
+      state.weekPlanUpdatedAt = Date.now();
       saveState();
       renderWeekPlan();
     }
@@ -898,6 +957,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
     function clearWeek() {
       if (!confirm('Wochenplan wirklich leeren?')) return;
       state.weekPlan = {};
+      state.weekPlanUpdatedAt = Date.now();
       saveState();
       renderWeekPlan();
     }
@@ -913,6 +973,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
           state.weekPlan[day] = { recipeId: r.id, servings: r.servings || 2 };
         }
       });
+      state.weekPlanUpdatedAt = Date.now();
       saveState();
       renderWeekPlan();
       showToast('Wochenplan aufgefüllt!');
@@ -1034,6 +1095,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
     function assignRecipeToDay(day) {
       state.weekPlan[day] = { recipeId: currentDetailId, servings: currentDetailServings };
+      state.weekPlanUpdatedAt = Date.now();
       saveState();
       closeDayPicker();
       closeDetailModal();
@@ -1067,6 +1129,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       const r = state.recipes.find(x => x.id === id);
       if (!r || !pickerTargetDay) return;
       state.weekPlan[pickerTargetDay] = { recipeId: r.id, servings: r.servings || 2 };
+      state.weekPlanUpdatedAt = Date.now();
       saveState();
       closeRecipePicker();
       renderWeekPlan();
@@ -1099,7 +1162,10 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
     function deleteCurrentRecipe() {
       if (!confirm('Dieses Rezept wirklich löschen?')) return;
+      const now = Date.now();
       state.recipes = state.recipes.filter(x => x.id !== currentDetailId);
+      if (!state.deletedRecipes) state.deletedRecipes = {};
+      state.deletedRecipes[currentDetailId] = now;
       saveState();
       closeDetailModal();
       renderAll();
@@ -1137,6 +1203,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       const idx = state.recipes.findIndex(x => x.id === id);
       if (idx >= 0) state.recipes[idx] = { ...state.recipes[idx], ...newObj };
       else state.recipes.unshift(newObj);
+      if (state.deletedRecipes && state.deletedRecipes[id]) delete state.deletedRecipes[id];
 
       saveState();
       closeRecipeModal();
@@ -1203,6 +1270,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
 
     function toggleShopItem(key) {
       state.checkedItems[key] = !state.checkedItems[key];
+      state.checkedItemsUpdatedAt = Date.now();
       saveState();
       renderShopping();
     }
@@ -1212,6 +1280,7 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       const val = inp.value.trim();
       if (!val) return;
       state.customShopping.push(val);
+      state.customShoppingUpdatedAt = Date.now();
       inp.value = '';
       saveState();
       renderShopping();
@@ -1220,6 +1289,9 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
     function clearCheckedShopping() {
       state.customShopping = state.customShopping.filter((item, i) => !state.checkedItems[`custom__${i}__${item}`]);
       state.checkedItems = {};
+      const now = Date.now();
+      state.customShoppingUpdatedAt = now;
+      state.checkedItemsUpdatedAt = now;
       saveState();
       renderShopping();
       showToast('Haken zurückgesetzt');
@@ -1298,111 +1370,227 @@ Erlaubte Werte für category: "Fleisch & Fisch", "Obst & Gemüse", "Milchprodukt
       }
     }
 
-    function mergeRecipeLists(localList, remoteList) {
+    // --- GITHUB REPOSITORY AUTO-SYNC (MIT LÖSCH-MERKERN) ---
+    function encodeBase64Utf8(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    function decodeBase64Utf8(b64) {
+      const bin = atob(b64.replace(/\n/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+
+    function mergeStates(localSt, remoteSt) {
+      const deleted = { ...(localSt.deletedRecipes || {}) };
+      const remoteDel = (remoteSt && remoteSt.deletedRecipes) || {};
+      Object.keys(remoteDel).forEach(id => {
+        deleted[id] = Math.max(Number(deleted[id]) || 0, Number(remoteDel[id]) || 0);
+      });
+
       const map = new Map();
-      (Array.isArray(localList) ? localList : []).forEach(r => {
+      (Array.isArray(localSt.recipes) ? localSt.recipes : []).forEach(r => {
         if (r && r.id) map.set(r.id, r);
       });
-      (Array.isArray(remoteList) ? remoteList : []).forEach(r => {
+      (Array.isArray(remoteSt?.recipes) ? remoteSt.recipes : []).forEach(r => {
         if (!r || !r.id) return;
-        const existing = map.get(r.id);
-        if (!existing || (Number(r.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
+        const ex = map.get(r.id);
+        if (!ex || (Number(r.updatedAt) || 0) >= (Number(ex.updatedAt) || 0)) {
           map.set(r.id, r);
         }
       });
-      return Array.from(map.values());
+
+      // Apply tombstones: if deletedAt > recipe.updatedAt, remove recipe
+      const mergedRecipes = [];
+      map.forEach((r, id) => {
+        const delAt = Number(deleted[id]) || 0;
+        const updAt = Number(r.updatedAt) || 0;
+        if (delAt > updAt) return;
+        mergedRecipes.push(r);
+      });
+
+      const useRemoteWeek = (Number(remoteSt?.weekPlanUpdatedAt) || 0) > (Number(localSt.weekPlanUpdatedAt) || 0);
+      const useRemoteChecked = (Number(remoteSt?.checkedItemsUpdatedAt) || 0) > (Number(localSt.checkedItemsUpdatedAt) || 0);
+      const useRemoteCustom = (Number(remoteSt?.customShoppingUpdatedAt) || 0) > (Number(localSt.customShoppingUpdatedAt) || 0);
+
+      return {
+        recipes: mergedRecipes,
+        deletedRecipes: deleted,
+        weekPlan: useRemoteWeek ? (remoteSt.weekPlan || {}) : (localSt.weekPlan || {}),
+        weekPlanUpdatedAt: Math.max(Number(localSt.weekPlanUpdatedAt) || 0, Number(remoteSt?.weekPlanUpdatedAt) || 0),
+        checkedItems: useRemoteChecked ? (remoteSt.checkedItems || {}) : (localSt.checkedItems || {}),
+        checkedItemsUpdatedAt: Math.max(Number(localSt.checkedItemsUpdatedAt) || 0, Number(remoteSt?.checkedItemsUpdatedAt) || 0),
+        customShopping: useRemoteCustom ? (remoteSt.customShopping || []) : (localSt.customShopping || []),
+        customShoppingUpdatedAt: Math.max(Number(localSt.customShoppingUpdatedAt) || 0, Number(remoteSt?.customShoppingUpdatedAt) || 0)
+      };
     }
 
-    async function syncToGist() {
-      const token = document.getElementById('gistToken').value.trim();
-      let gistId = document.getElementById('gistId').value.trim();
-      if (!token) return showToast('Bitte GitHub Token eingeben');
-      state.sync = { gistToken: token, gistId };
-      saveState();
-      const status = document.getElementById('syncStatus');
-      status.textContent = '⏳ Lade hoch...';
-      try {
-        const payload = {
-          recipes: state.recipes,
-          weekPlan: state.weekPlan,
-          checkedItems: state.checkedItems,
-          customShopping: state.customShopping,
-          updatedAt: Date.now()
-        };
-        const url = gistId ? `https://api.github.com/gists/${encodeURIComponent(gistId)}` : 'https://api.github.com/gists';
-        const method = gistId ? 'PATCH' : 'POST';
-        const res = await fetch(url, {
-          method,
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Accept': 'application/vnd.github+json',
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            description: 'Protein-Wochenplaner Cloud-Sync',
-            public: false,
-            files: { 'protein_wochenplaner_backup.json': { content: JSON.stringify(payload) } }
-          })
-        });
-        if (!res.ok) {
-          const errTxt = await res.text().catch(() => '');
-          throw new Error(`HTTP ${res.status} ${errTxt.slice(0, 120)}`);
+    async function ghFetchRemote() {
+      const url = `https://api.github.com/repos/${ghConfig.repo}/contents/${GH_FILE_PATH}`;
+      const res = await fetch(url + '?t=' + Date.now(), {
+        headers: {
+          'Authorization': `Bearer ${ghConfig.token}`,
+          'Accept': 'application/vnd.github+json'
         }
-        const data = await res.json();
-        state.sync.gistId = data.id;
-        document.getElementById('gistId').value = data.id;
-        saveState();
-        status.innerHTML = `✅ Hochgeladen (${state.recipes.length} Rezepte) · Gist-ID: <code>${escapeHtml(data.id)}</code>`;
-        showToast('Cloud-Sync erfolgreich!');
-      } catch (e) {
-        status.textContent = '❌ Fehler: ' + e.message;
+      });
+      if (res.status === 404) {
+        return { exists: false, sha: null, data: null };
       }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}: ${txt.slice(0, 120)}`);
+      }
+      const meta = await res.json();
+      let jsonStr = '';
+      if (meta.content && meta.encoding === 'base64') {
+        jsonStr = decodeBase64Utf8(meta.content);
+      } else if (meta.download_url) {
+        const rawRes = await fetch(meta.download_url);
+        if (!rawRes.ok) throw new Error('Download fehlgeschlagen');
+        jsonStr = await rawRes.text();
+      }
+      const data = jsonStr ? JSON.parse(jsonStr) : null;
+      return { exists: true, sha: meta.sha, data };
     }
 
-    async function syncFromGist() {
-      const token = document.getElementById('gistToken').value.trim();
-      const gistId = document.getElementById('gistId').value.trim();
-      if (!token || !gistId) return showToast('Token und Gist-ID benötigt');
-      const mergeMode = document.getElementById('gistMergeRecipes')?.checked ?? true;
-      state.sync = { gistToken: token, gistId };
-      saveState();
-      const status = document.getElementById('syncStatus');
-      status.textContent = '⏳ Lade herunter...';
+    async function ghPutRemote(payloadObj, sha) {
+      const url = `https://api.github.com/repos/${ghConfig.repo}/contents/${GH_FILE_PATH}`;
+      const body = {
+        message: `Sync Protein-Wochenplaner (${new Date().toISOString()})`,
+        content: encodeBase64Utf8(JSON.stringify(payloadObj, null, 2))
+      };
+      if (sha) body.sha = sha;
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: {
+          'Authorization': `Bearer ${ghConfig.token}`,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+      if (res.status === 409 || res.status === 422) {
+        return { conflict: true };
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}: ${txt.slice(0, 120)}`);
+      }
+      const json = await res.json();
+      return { conflict: false, sha: json.content?.sha || null };
+    }
+
+    function scheduleGhPush() {
+      ghPendingPush = true;
+      if (!navigator.onLine) {
+        updateGhConnUI('📴 Offline – lokal gespeichert');
+        return;
+      }
+      updateGhConnUI('⏳ Speichere auf GitHub...');
+      if (ghPushTimer) clearTimeout(ghPushTimer);
+      ghPushTimer = setTimeout(() => {
+        ghSyncNow(false);
+      }, 2500);
+    }
+
+    async function ghSyncNow(silent = false) {
+      if (!isGhConnected()) {
+        if (!silent) showToast('Bitte zuerst Repository & Token verbinden');
+        return;
+      }
+      if (!navigator.onLine) {
+        updateGhConnUI('📴 Offline – warte auf Verbindung');
+        return;
+      }
+      if (ghSyncInFlight) return;
+      ghSyncInFlight = true;
+      updateGhConnUI('⏳ Synchronisiere...');
+
       try {
-        const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Accept': 'application/vnd.github+json'
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const remote = await ghFetchRemote();
+          const merged = remote.exists && remote.data ? mergeStates(state, remote.data) : { ...state };
+          state = merged;
+          saveState({ skipPush: true });
+          renderAll();
+
+          const remoteJson = remote.data ? JSON.stringify({
+            recipes: remote.data.recipes || [],
+            deletedRecipes: remote.data.deletedRecipes || {},
+            weekPlan: remote.data.weekPlan || {},
+            checkedItems: remote.data.checkedItems || {},
+            customShopping: remote.data.customShopping || []
+          }) : '';
+          const localJson = JSON.stringify({
+            recipes: state.recipes,
+            deletedRecipes: state.deletedRecipes,
+            weekPlan: state.weekPlan,
+            checkedItems: state.checkedItems,
+            customShopping: state.customShopping
+          });
+
+          if (!remote.exists || ghPendingPush || remoteJson !== localJson) {
+            const payload = { version: 1, ...state, updatedAt: Date.now() };
+            const putRes = await ghPutRemote(payload, remote.sha);
+            if (putRes.conflict) continue;
+            ghLastSha = putRes.sha;
+            ghPendingPush = false;
+          } else {
+            ghLastSha = remote.sha;
           }
-        });
-        if (!res.ok) {
-          const errTxt = await res.text().catch(() => '');
-          throw new Error(`HTTP ${res.status} ${errTxt.slice(0, 120)}`);
+          break;
         }
-        const data = await res.json();
-        const file = data.files && data.files['protein_wochenplaner_backup.json'];
-        if (!file) throw new Error('Datei im Gist nicht gefunden');
-        let content = file.content || '';
-        if (file.truncated && file.raw_url) {
-          const rawRes = await fetch(file.raw_url);
-          if (rawRes.ok) content = await rawRes.text();
-        }
-        const parsed = JSON.parse(content);
-        const remoteRecipes = Array.isArray(parsed.recipes) ? parsed.recipes : (Array.isArray(parsed) ? parsed : []);
-
-        state.recipes = mergeMode ? mergeRecipeLists(state.recipes, remoteRecipes) : remoteRecipes;
-        if (parsed.weekPlan) state.weekPlan = parsed.weekPlan;
-        if (parsed.checkedItems) state.checkedItems = parsed.checkedItems;
-        if (parsed.customShopping) state.customShopping = parsed.customShopping;
-        state.sync = { gistToken: token, gistId };
-        saveState();
-        renderAll();
-        status.textContent = `✅ Synchronisiert (${state.recipes.length} Rezepte${mergeMode ? ', zusammengeführt' : ''})`;
-        showToast('Daten aus Cloud geladen!');
+        const timeStr = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        updateGhConnUI(`☁️ Auf GitHub gespeichert (${timeStr})`);
+        if (!silent) showToast('✅ Mit GitHub synchronisiert!');
       } catch (e) {
-        status.textContent = '❌ Fehler: ' + e.message;
+        updateGhConnUI('❌ Sync-Fehler: ' + e.message);
+      } finally {
+        ghSyncInFlight = false;
       }
     }
+
+    async function connectGithub() {
+      const repo = document.getElementById('ghRepo').value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+      const token = document.getElementById('ghToken').value.trim();
+      if (!repo.includes('/') || !token) {
+        return showToast('Bitte benutzername/repo und Token eingeben');
+      }
+      ghConfig = { repo, token };
+      localStorage.setItem(GH_CONFIG_STORAGE, JSON.stringify(ghConfig));
+      document.getElementById('ghRepo').value = repo;
+      ghPendingPush = true;
+      updateGhConnUI('⏳ Verbinde...');
+      await ghSyncNow(false);
+    }
+
+    function disconnectGithub() {
+      if (!confirm('GitHub-Verbindung auf diesem Gerät trennen? Lokale Rezepte bleiben erhalten.')) return;
+      ghConfig = { repo: '', token: '' };
+      ghLastSha = null;
+      ghPendingPush = false;
+      localStorage.removeItem(GH_CONFIG_STORAGE);
+      document.getElementById('ghRepo').value = '';
+      document.getElementById('ghToken').value = '';
+      updateGhConnUI('Getrennt (nur lokal aktiv)');
+      showToast('GitHub-Verbindung getrennt');
+    }
+
+    window.addEventListener('online', () => {
+      if (isGhConnected()) ghSyncNow(true);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isGhConnected()) {
+        ghSyncNow(true);
+      }
+    });
 
     function escapeHtml(str) {
       return String(str || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
